@@ -1,0 +1,23 @@
+/*
+ * Match the native Places panel action-button geometry. Colors, borders,
+ * focus states and typography continue to come from the active Shell theme.
+ */
+
+.sticky-note-entry {
+  height: 3.6em;
+  width: 24em;
+}
+
+.sticky-note-entry.character-limit-error {
+  border-color: #e01b24;
+  box-shadow: inset 0 0 0 1px #e01b24;
+}
+
+.sticky-note-menu-item .button {
+  border-radius: 99px;
+  padding: 3px;
+  min-height: auto;
+}
+
+.sticky-note-menu-item .button:ltr { margin-left: 6px; }
+.sticky-note-menu-item .button:rtl { margin-right: 6px; }

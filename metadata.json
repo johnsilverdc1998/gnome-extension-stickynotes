@@ -1,0 +1,14 @@
+{
+  "uuid": "stickynotes@johnsilver.local",
+  "name": "Sticky Notes",
+  "description": "Keep editable notes in a native panel menu and copy them to the clipboard on explicit button clicks. Deleting a note archives it locally.",
+  "url": "https://github.com/johnsilverdc1998/gnome-extension-stickynotes",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ]
+}
