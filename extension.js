@@ -10,6 +10,7 @@ import {
     Extension,
     gettext as _,
 } from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as IBusManager from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -38,7 +39,7 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
             activate: false,
             can_focus: false,
             hover: false,
-            reactive: false,
+            reactive: true,
             style_class: 'sticky-note-menu-item',
         });
 
@@ -63,8 +64,11 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         this._entry.clutter_text.set_single_line_mode(false);
         this._setDisplayedText(compactNoteText(this._text));
 
-        this._entry.connect('captured-event', (_actor, event) => {
-            return this._onEntryCapturedEvent(event);
+        // Capture on the complete row, which remains pickable behind the
+        // entry. St.Entry only allocates its Clutter.Text child to the natural
+        // text height, so listening on the child alone misses entry padding.
+        this.connect('captured-event', (_actor, event) => {
+            return this._onRowCapturedEvent(event);
         });
 
         this._entry.clutter_text.connect('text-changed', () => {
@@ -138,9 +142,12 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         return this._entry.clutter_text.has_key_focus();
     }
 
-    _onEntryCapturedEvent(event) {
+    _onRowCapturedEvent(event) {
         if (event.type() !== Clutter.EventType.BUTTON_PRESS &&
             event.type() !== Clutter.EventType.TOUCH_BEGIN)
+            return Clutter.EVENT_PROPAGATE;
+
+        if (!this._eventInsideEntry(event))
             return Clutter.EVENT_PROPAGATE;
 
         // The first press only enters editing mode. This avoids applying a
@@ -160,6 +167,15 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         }
 
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _eventInsideEntry(event) {
+        const [stageX, stageY] = event.get_coords();
+        const [transformed, localX, localY] =
+            this._entry.transform_stage_point(stageX, stageY);
+        return transformed &&
+            localX >= 0 && localX < this._entry.width &&
+            localY >= 0 && localY < this._entry.height;
     }
 
     _eventHitsText(event) {
@@ -245,8 +261,19 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this._pendingFocusId = null;
         this._draftNoteIds = new Set();
         this._draftCleanupSources = new Map();
+        this._candidateRaiseSourceId = 0;
         this._ready = false;
         this._destroying = false;
+
+        this._candidatePopup =
+            IBusManager.getIBusManager()._candidatePopup ?? null;
+        this._candidatePopup?.connectObject(
+            'notify::visible', () => {
+                if (this._candidatePopup.visible && this.menu.isOpen)
+                    this._scheduleCandidatePopupRaise();
+            },
+            this
+        );
 
         this._keepMenuBelowInputPopups();
 
@@ -260,6 +287,7 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this.menu.connect('open-state-changed', (_menu, isOpen) => {
             if (isOpen) {
                 this._keepMenuBelowInputPopups();
+                this._scheduleCandidatePopupRaise();
                 return;
             }
 
@@ -316,7 +344,10 @@ class StickyNotesIndicator extends PanelMenu.Button {
                         if (this._store.updateNote(id, text))
                             this._scheduleSave();
                     },
-                    onEditingStarted: id => this._cancelDraftCleanup(id),
+                    onEditingStarted: id => {
+                        this._cancelDraftCleanup(id);
+                        this._scheduleCandidatePopupRaise();
+                    },
                     onEditingFinished: (id, text, actor) =>
                         this._finishEditing(id, text, actor),
                     onCopy: text => this._copy(text),
@@ -508,6 +539,31 @@ class StickyNotesIndicator extends PanelMenu.Button {
         }
     }
 
+    _scheduleCandidatePopupRaise() {
+        if (this._destroying || !this.menu.isOpen)
+            return;
+
+        if (this._candidateRaiseSourceId)
+            GLib.Source.remove(this._candidateRaiseSourceId);
+
+        this._candidateRaiseSourceId = GLib.idle_add(
+            GLib.PRIORITY_DEFAULT_IDLE,
+            () => {
+                this._candidateRaiseSourceId = 0;
+                const popupParent = this._candidatePopup?.get_parent();
+                if (!this._destroying && this.menu.isOpen &&
+                    this._candidatePopup.visible && popupParent &&
+                    popupParent === this.menu.actor.get_parent()) {
+                    popupParent.set_child_above_sibling(
+                        this._candidatePopup,
+                        this.menu.actor
+                    );
+                }
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
     _onDestroy() {
         this._destroying = true;
         this._cancelPendingFocus();
@@ -517,6 +573,11 @@ class StickyNotesIndicator extends PanelMenu.Button {
         if (this._saveSourceId) {
             GLib.Source.remove(this._saveSourceId);
             this._saveSourceId = 0;
+        }
+
+        if (this._candidateRaiseSourceId) {
+            GLib.Source.remove(this._candidateRaiseSourceId);
+            this._candidateRaiseSourceId = 0;
         }
 
         super._onDestroy();

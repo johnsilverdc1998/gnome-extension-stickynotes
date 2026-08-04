@@ -9,9 +9,9 @@ A single-column notes panel extension built with native GNOME Shell controls.
   extensions.
 - Uses the active Shell theme for hover, focus, and typography states.
 - Each row contains an editable text field on the left and Copy and Delete
-  buttons on the right. The first click focuses an existing note at the end;
-  later clicks place the caret within its text. Clicking outside laid-out text
-  returns the caret to the end.
+  buttons on the right. The complete editor box accepts the first click and
+  focuses an existing note at the end; later clicks place the caret within its
+  text. Clicking outside laid-out text returns the caret to the end.
 - Note text is limited to 1,000 Unicode characters.
 - Typing or pasting beyond the limit retains the first 1,000 characters and
   marks the editor with a red border. The border clears after a subsequent
@@ -88,9 +88,10 @@ active by the previous Shell process.
 ## Interaction
 
 Click **Notes** in the top panel to open the menu. Select **New note** to create
-a row and focus its text field. Click any existing note once to focus it at the
-end, then click its text to reposition the caret. A click in unused editor space
-returns the caret to the end. Text changes are saved after a 300 ms debounce;
+a row and focus its text field. Click anywhere in an existing editor once to
+focus it at the end, then click its text to reposition the caret. A click in
+unused editor space returns the caret to the end. Text changes are saved after
+a 300 ms debounce;
 closing the menu or disabling the extension flushes pending edits immediately.
 Abandoning a blank new note removes it without adding it to the local archive.
 
