@@ -9,8 +9,9 @@ A single-column notes panel extension built with native GNOME Shell controls.
   extensions.
 - Uses the active Shell theme for hover, focus, and typography states.
 - Each row contains an editable text field on the left and Copy and Delete
-  buttons on the right. Existing notes accept mouse focus and place the caret
-  at the clicked position.
+  buttons on the right. The first click focuses an existing note at the end;
+  later clicks place the caret within its text. Clicking outside laid-out text
+  returns the caret to the end.
 - Note text is limited to 1,000 Unicode characters.
 - Typing or pasting beyond the limit retains the first 1,000 characters and
   marks the editor with a red border. The border clears after a subsequent
@@ -19,7 +20,9 @@ A single-column notes panel extension built with native GNOME Shell controls.
   unfocused notes retain their first and last visual lines, with `...` marking
   the hidden middle on both lines.
 - A newly created note with no non-whitespace content is discarded instead of
-  being saved or archived.
+  being saved or archived. Empty notes retained from an older release remain
+  editable and are not mistaken for new drafts.
+- GNOME Shell's IBus candidate popup is kept above the notes menu.
 - Clipboard access only occurs after an explicit click on the Copy button.
 - Delete moves a note into a persistent local archive instead of erasing it.
 - Notes left active from the previous GNOME Shell process are archived when a
@@ -85,10 +88,11 @@ active by the previous Shell process.
 ## Interaction
 
 Click **Notes** in the top panel to open the menu. Select **New note** to create
-a row and focus its text field. Click any existing note to edit it and position
-the caret. Text changes are saved after a 300 ms debounce; closing the menu or
-disabling the extension flushes pending edits immediately. Abandoning a blank
-new note removes it without adding it to the local archive.
+a row and focus its text field. Click any existing note once to focus it at the
+end, then click its text to reposition the caret. A click in unused editor space
+returns the caret to the end. Text changes are saved after a 300 ms debounce;
+closing the menu or disabling the extension flushes pending edits immediately.
+Abandoning a blank new note removes it without adding it to the local archive.
 
 The trash button is presented as Delete in the interface, but its implementation
 only moves the note to the local `archive` collection.

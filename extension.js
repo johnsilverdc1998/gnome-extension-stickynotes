@@ -43,6 +43,7 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         });
 
         this.noteId = note.id;
+        this._callbacks = callbacks;
         this._text = limitNoteText(note.text);
         this._changingDisplay = false;
         this._editing = false;
@@ -62,15 +63,8 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         this._entry.clutter_text.set_single_line_mode(false);
         this._setDisplayedText(compactNoteText(this._text));
 
-        // Unfocused notes may contain a compacted representation. Restore the
-        // complete text during capture, before Clutter.Text's click gesture
-        // translates the pointer coordinates into a cursor position.
         this._entry.connect('captured-event', (_actor, event) => {
-            if (event.type() === Clutter.EventType.BUTTON_PRESS ||
-                event.type() === Clutter.EventType.TOUCH_BEGIN)
-                this._startEditing(callbacks);
-
-            return Clutter.EVENT_PROPAGATE;
+            return this._onEntryCapturedEvent(event);
         });
 
         this._entry.clutter_text.connect('text-changed', () => {
@@ -91,32 +85,36 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
                         ? -1
                         : Math.min(cursorPosition, Array.from(limitedText).length)
                 );
-                callbacks.onTextChanged(this.noteId, this._text);
+                this._callbacks.onTextChanged(this.noteId, this._text);
                 return;
             }
 
             this._setLimitExceeded(false);
             this._text = limitedText;
-            callbacks.onTextChanged(this.noteId, this._text);
+            this._callbacks.onTextChanged(this.noteId, this._text);
         });
         this._entry.clutter_text.connect('key-focus-in', () => {
-            this._startEditing(callbacks);
+            this._startEditing();
         });
         this._entry.clutter_text.connect('key-focus-out', () => {
             this._stopEditing();
-            callbacks.onEditingFinished(this.noteId, this._text, this);
+            this._callbacks.onEditingFinished(
+                this.noteId,
+                this._text,
+                this
+            );
         });
         this.add_child(this._entry);
 
         if (this._text !== note.text)
-            callbacks.onTextChanged(this.noteId, this._text);
+            this._callbacks.onTextChanged(this.noteId, this._text);
 
         const copyButton = this._createIconButton(
             'edit-copy-symbolic',
             _('Copy note')
         );
         copyButton.connect('clicked', () => {
-            callbacks.onCopy(this._text);
+            this._callbacks.onCopy(this._text);
         });
         this.add_child(copyButton);
 
@@ -125,24 +123,73 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
             _('Delete note (archive locally)')
         );
         deleteButton.connect('clicked', () => {
-            callbacks.onArchive(this.noteId);
+            this._callbacks.onArchive(this.noteId);
         });
         this.add_child(deleteButton);
     }
 
     focusEntry() {
         this._startEditing();
-        this._entry.clutter_text.set_cursor_position(-1);
+        this._moveCursorToEnd();
         this._entry.clutter_text.grab_key_focus();
     }
 
-    _startEditing(callbacks = null) {
+    hasEntryFocus() {
+        return this._entry.clutter_text.has_key_focus();
+    }
+
+    _onEntryCapturedEvent(event) {
+        if (event.type() !== Clutter.EventType.BUTTON_PRESS &&
+            event.type() !== Clutter.EventType.TOUCH_BEGIN)
+            return Clutter.EVENT_PROPAGATE;
+
+        // The first press only enters editing mode. This avoids applying a
+        // pointer position to the compact representation that was visible
+        // before focus; later presses can position the caret normally.
+        if (!this.hasEntryFocus()) {
+            this.focusEntry();
+            return Clutter.EVENT_STOP;
+        }
+
+        // Pango reports whether a point actually hits laid-out text. Clutter's
+        // default behavior clamps a press in empty space to the nearest line;
+        // use the end of the complete note instead.
+        if (!this._eventHitsText(event)) {
+            this._moveCursorToEnd();
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _eventHitsText(event) {
+        const clutterText = this._entry.clutter_text;
+        const [stageX, stageY] = event.get_coords();
+        const [transformed, localX, localY] =
+            clutterText.transform_stage_point(stageX, stageY);
+        if (!transformed)
+            return false;
+
+        const [layoutX, layoutY] = clutterText.get_layout_offsets();
+        const scale = clutterText.get_resource_scale();
+        const [insideText] = clutterText.get_layout().xy_to_index(
+            Math.ceil((localX - layoutX) * scale * Pango.SCALE),
+            Math.ceil((localY - layoutY) * scale * Pango.SCALE)
+        );
+        return insideText;
+    }
+
+    _moveCursorToEnd() {
+        this._entry.clutter_text.set_selection(-1, -1);
+    }
+
+    _startEditing() {
         if (this._editing)
             return;
 
         this._editing = true;
         this._setDisplayedText(this._text);
-        callbacks?.onEditingStarted?.(this.noteId);
+        this._callbacks.onEditingStarted(this.noteId);
     }
 
     _stopEditing() {
@@ -201,6 +248,8 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this._ready = false;
         this._destroying = false;
 
+        this._keepMenuBelowInputPopups();
+
         const label = new St.Label({
             text: _('Notes'),
             y_expand: true,
@@ -209,6 +258,11 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this.add_child(label);
 
         this.menu.connect('open-state-changed', (_menu, isOpen) => {
+            if (isOpen) {
+                this._keepMenuBelowInputPopups();
+                return;
+            }
+
             if (!isOpen && this._ready && !this._destroying &&
                 !this._pendingFocusId) {
                 this._finalizeDrafts();
@@ -259,9 +313,7 @@ class StickyNotesIndicator extends PanelMenu.Button {
             for (const note of notes) {
                 const item = new NoteMenuItem(note, {
                     onTextChanged: (id, text) => {
-                        if (this._store.updateNote(id, text) &&
-                            (hasNoteContent(text) ||
-                                !this._draftNoteIds.has(id)))
+                        if (this._store.updateNote(id, text))
                             this._scheduleSave();
                     },
                     onEditingStarted: id => this._cancelDraftCleanup(id),
@@ -366,6 +418,9 @@ class StickyNotesIndicator extends PanelMenu.Button {
             if (!this._draftNoteIds.has(id))
                 return GLib.SOURCE_REMOVE;
 
+            if (actor.hasEntryFocus())
+                return GLib.SOURCE_REMOVE;
+
             const note = this._store.notes.find(candidate => candidate.id === id);
             if (note && hasNoteContent(note.text)) {
                 this._draftNoteIds.delete(id);
@@ -440,7 +495,17 @@ class StickyNotesIndicator extends PanelMenu.Button {
     }
 
     _persist() {
-        this._store.save().catch(this._reportError);
+        this._store.save({
+            draftNoteIds: this._draftNoteIds,
+        }).catch(this._reportError);
+    }
+
+    _keepMenuBelowInputPopups() {
+        const {keyboardBox, uiGroup} = Main.layoutManager;
+        if (keyboardBox?.get_parent() === uiGroup &&
+            this.menu.actor.get_parent() === uiGroup) {
+            uiGroup.set_child_below_sibling(this.menu.actor, keyboardBox);
+        }
     }
 
     _onDestroy() {

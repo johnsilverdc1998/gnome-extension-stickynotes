@@ -75,9 +75,7 @@ function normalizeDocument(value) {
         throw new Error(`Unsupported notes data version: ${value.version}`);
 
     const active = Array.isArray(value.active)
-        ? value.active
-            .map(normalizeActiveNote)
-            .filter(note => note && hasNoteContent(note.text))
+        ? value.active.map(normalizeActiveNote).filter(Boolean)
         : [];
     const archive = Array.isArray(value.archive)
         ? value.archive.map(normalizeArchivedNote).filter(Boolean)
@@ -225,15 +223,17 @@ export class NoteStore {
         return JSON.parse(JSON.stringify(this._document));
     }
 
-    save() {
+    save(params = {}) {
         this._assertLoaded();
 
-        // Drafts live in memory while their editor is open, but an empty or
-        // whitespace-only draft must never survive a Shell interruption.
+        // Empty notes loaded from older releases are valid user content. Only
+        // empty notes explicitly identified by the UI as new drafts are left
+        // out of a write.
+        const draftNoteIds = new Set(params.draftNoteIds ?? []);
         const persistedDocument = {
             ...this._document,
             active: this._document.active.filter(note =>
-                hasNoteContent(note.text)),
+                hasNoteContent(note.text) || !draftNoteIds.has(note.id)),
         };
         const contents = `${JSON.stringify(persistedDocument, null, 2)}\n`;
         const write = this._writeQueue

@@ -57,8 +57,16 @@ try {
 
     const emptyReload = new NoteStore(options);
     const emptyDocument = await emptyReload.load();
-    assert(emptyDocument.active.length === 0,
-        'an empty draft should never be persisted');
+    assert(emptyDocument.active.length === 1,
+        'an existing empty note should remain available for editing');
+    assert(emptyReload.updateNote(emptyDraft.id, 'filled later'),
+        'an existing empty note should be editable after loading');
+
+    await first.save({draftNoteIds: [emptyDraft.id]});
+    const draftReload = new NoteStore(options);
+    const draftDocument = await draftReload.load();
+    assert(draftDocument.active.length === 0,
+        'an empty note identified as a new draft should not persist');
     assert(first.discardEmptyNote(emptyDraft.id),
         'an empty draft should be discarded without archiving');
     assert(first.archivedCount === 0,
