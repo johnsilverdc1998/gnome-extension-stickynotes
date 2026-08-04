@@ -6,6 +6,7 @@ import GLib from 'gi://GLib';
 import {NoteStore} from '../noteStore.js';
 import {
     compactNoteText,
+    hasNoteContent,
     limitNoteText,
     MAX_NOTE_CHARACTERS,
 } from '../textUtils.js';
@@ -33,6 +34,8 @@ try {
     assert(limitNoteText(`${'a'.repeat(MAX_NOTE_CHARACTERS)}tail`) ===
         'a'.repeat(MAX_NOTE_CHARACTERS),
     'an oversized paste should retain its first 1,000 characters');
+    assert(!hasNoteContent(' \n\t') && hasNoteContent('记一件事'),
+        'only non-whitespace text should count as note content');
     assert(compactNoteText('first\nsecond') === 'first\nsecond',
         'content that fits in two lines should remain unchanged');
     assert(compactNoteText('first\nmiddle\nlast') ===
@@ -47,9 +50,25 @@ try {
     const first = new NoteStore(options);
     assert(await first.loadAndArchiveOnStartup() === 0,
         'a new store should archive nothing');
+    const emptyDraft = first.createNote();
+    assert(first.updateNote(emptyDraft.id, ' \n\t'),
+        'a whitespace-only draft should still update in memory');
+    await first.save();
+
+    const emptyReload = new NoteStore(options);
+    const emptyDocument = await emptyReload.load();
+    assert(emptyDocument.active.length === 0,
+        'an empty draft should never be persisted');
+    assert(first.discardEmptyNote(emptyDraft.id),
+        'an empty draft should be discarded without archiving');
+    assert(first.archivedCount === 0,
+        'discarding an empty draft should not add an archive record');
+
     const note = first.createNote();
     assert(first.updateNote(note.id, 'remember this'),
         'an existing note should update');
+    assert(!first.discardEmptyNote(note.id),
+        'a note with content must not be discarded as an empty draft');
     await first.save();
 
     const second = new NoteStore(options);

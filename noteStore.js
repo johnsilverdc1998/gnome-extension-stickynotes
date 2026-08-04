@@ -3,7 +3,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {limitNoteText} from './textUtils.js';
+import {
+    hasNoteContent,
+    limitNoteText,
+} from './textUtils.js';
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async');
 Gio._promisify(
@@ -72,7 +75,9 @@ function normalizeDocument(value) {
         throw new Error(`Unsupported notes data version: ${value.version}`);
 
     const active = Array.isArray(value.active)
-        ? value.active.map(normalizeActiveNote).filter(Boolean)
+        ? value.active
+            .map(normalizeActiveNote)
+            .filter(note => note && hasNoteContent(note.text))
         : [];
     const archive = Array.isArray(value.archive)
         ? value.archive.map(normalizeArchivedNote).filter(Boolean)
@@ -189,6 +194,17 @@ export class NoteStore {
         return true;
     }
 
+    discardEmptyNote(id) {
+        this._assertLoaded();
+
+        const index = this._document.active.findIndex(note => note.id === id);
+        if (index === -1 || hasNoteContent(this._document.active[index].text))
+            return false;
+
+        this._document.active.splice(index, 1);
+        return true;
+    }
+
     archiveNote(id) {
         this._assertLoaded();
 
@@ -212,7 +228,14 @@ export class NoteStore {
     save() {
         this._assertLoaded();
 
-        const contents = `${JSON.stringify(this._document, null, 2)}\n`;
+        // Drafts live in memory while their editor is open, but an empty or
+        // whitespace-only draft must never survive a Shell interruption.
+        const persistedDocument = {
+            ...this._document,
+            active: this._document.active.filter(note =>
+                hasNoteContent(note.text)),
+        };
+        const contents = `${JSON.stringify(persistedDocument, null, 2)}\n`;
         const write = this._writeQueue
             .catch(() => {
                 // A later edit should still get a chance to persist.

@@ -17,6 +17,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {NoteStore} from './noteStore.js';
 import {
     compactNoteText,
+    hasNoteContent,
     limitNoteText,
 } from './textUtils.js';
 
@@ -36,7 +37,8 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         super({
             activate: false,
             can_focus: false,
-            hover: true,
+            hover: false,
+            reactive: false,
             style_class: 'sticky-note-menu-item',
         });
 
@@ -51,6 +53,7 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
             x_expand: true,
             can_focus: true,
             hint_text: _('Write a note…'),
+            reactive: true,
             style_class: 'sticky-note-entry',
         });
         this._entry.clutter_text.set_activatable(false);
@@ -58,6 +61,17 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
         this._entry.clutter_text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
         this._entry.clutter_text.set_single_line_mode(false);
         this._setDisplayedText(compactNoteText(this._text));
+
+        // Unfocused notes may contain a compacted representation. Restore the
+        // complete text during capture, before Clutter.Text's click gesture
+        // translates the pointer coordinates into a cursor position.
+        this._entry.connect('captured-event', (_actor, event) => {
+            if (event.type() === Clutter.EventType.BUTTON_PRESS ||
+                event.type() === Clutter.EventType.TOUCH_BEGIN)
+                this._startEditing(callbacks);
+
+            return Clutter.EVENT_PROPAGATE;
+        });
 
         this._entry.clutter_text.connect('text-changed', () => {
             if (this._changingDisplay || !this._editing)
@@ -86,12 +100,11 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
             callbacks.onTextChanged(this.noteId, this._text);
         });
         this._entry.clutter_text.connect('key-focus-in', () => {
-            this._editing = true;
-            this._setDisplayedText(this._text);
+            this._startEditing(callbacks);
         });
         this._entry.clutter_text.connect('key-focus-out', () => {
-            this._editing = false;
-            this._setDisplayedText(compactNoteText(this._text));
+            this._stopEditing();
+            callbacks.onEditingFinished(this.noteId, this._text, this);
         });
         this.add_child(this._entry);
 
@@ -118,7 +131,26 @@ class NoteMenuItem extends PopupMenu.PopupBaseMenuItem {
     }
 
     focusEntry() {
+        this._startEditing();
+        this._entry.clutter_text.set_cursor_position(-1);
         this._entry.clutter_text.grab_key_focus();
+    }
+
+    _startEditing(callbacks = null) {
+        if (this._editing)
+            return;
+
+        this._editing = true;
+        this._setDisplayedText(this._text);
+        callbacks?.onEditingStarted?.(this.noteId);
+    }
+
+    _stopEditing() {
+        if (!this._editing)
+            return;
+
+        this._editing = false;
+        this._setDisplayedText(compactNoteText(this._text));
     }
 
     _setDisplayedText(text) {
@@ -162,7 +194,12 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this._store = store;
         this._reportError = reportError;
         this._saveSourceId = 0;
+        this._focusSourceId = 0;
+        this._pendingFocusId = null;
+        this._draftNoteIds = new Set();
+        this._draftCleanupSources = new Map();
         this._ready = false;
+        this._destroying = false;
 
         const label = new St.Label({
             text: _('Notes'),
@@ -172,8 +209,12 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this.add_child(label);
 
         this.menu.connect('open-state-changed', (_menu, isOpen) => {
-            if (!isOpen)
+            if (!isOpen && this._ready && !this._destroying &&
+                !this._pendingFocusId) {
+                this._finalizeDrafts();
                 this._saveNow();
+                this._renderNotes();
+            }
         });
 
         this._showStatus(_('Loading notes…'));
@@ -190,11 +231,14 @@ class StickyNotesIndicator extends PanelMenu.Button {
     }
 
     flush() {
+        this._cancelPendingFocus();
+        this._finalizeDrafts();
         this._saveNow();
         return this._store.flush();
     }
 
     _renderNotes(focusId = null) {
+        this._cancelPendingFocus();
         this.menu.removeAll();
 
         const notes = this._store.notes;
@@ -215,9 +259,14 @@ class StickyNotesIndicator extends PanelMenu.Button {
             for (const note of notes) {
                 const item = new NoteMenuItem(note, {
                     onTextChanged: (id, text) => {
-                        if (this._store.updateNote(id, text))
+                        if (this._store.updateNote(id, text) &&
+                            (hasNoteContent(text) ||
+                                !this._draftNoteIds.has(id)))
                             this._scheduleSave();
                     },
+                    onEditingStarted: id => this._cancelDraftCleanup(id),
+                    onEditingFinished: (id, text, actor) =>
+                        this._finishEditing(id, text, actor),
                     onCopy: text => this._copy(text),
                     onArchive: id => this._archive(id),
                 });
@@ -239,14 +288,23 @@ class StickyNotesIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(addItem);
 
         if (focusItem) {
-            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                // PopupImageMenuItem activation closes its parent menu after our
-                // callback. Reopen it so a newly created note is immediately
-                // editable.
-                this.menu.open(false);
-                focusItem.focusEntry();
-                return GLib.SOURCE_REMOVE;
-            });
+            this._pendingFocusId = focusId;
+            this._focusSourceId = GLib.idle_add(
+                GLib.PRIORITY_DEFAULT_IDLE,
+                () => {
+                    this._focusSourceId = 0;
+                    if (this._pendingFocusId !== focusId)
+                        return GLib.SOURCE_REMOVE;
+
+                    this._pendingFocusId = null;
+                    // PopupImageMenuItem activation closes its parent menu after
+                    // our callback. Reopen it so a newly created note is
+                    // immediately editable.
+                    this.menu.open(false);
+                    focusItem.focusEntry();
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
         }
     }
 
@@ -262,8 +320,10 @@ class StickyNotesIndicator extends PanelMenu.Button {
         if (!this._ready)
             return;
 
-        const note = this._store.createNote();
+        this._finalizeDrafts();
         this._saveNow();
+        const note = this._store.createNote();
+        this._draftNoteIds.add(note.id);
         this._renderNotes(note.id);
     }
 
@@ -275,11 +335,83 @@ class StickyNotesIndicator extends PanelMenu.Button {
     }
 
     _archive(id) {
+        this._cancelDraftCleanup(id);
+        const wasDraft = this._draftNoteIds.delete(id);
+        if (wasDraft && this._store.discardEmptyNote(id)) {
+            this._saveNow();
+            this._renderNotes();
+            return;
+        }
+
         if (!this._store.archiveNote(id))
             return;
 
         this._saveNow();
         this._renderNotes();
+    }
+
+    _finishEditing(id, text, actor) {
+        if (!this._draftNoteIds.has(id))
+            return;
+
+        if (hasNoteContent(text)) {
+            this._draftNoteIds.delete(id);
+            return;
+        }
+
+        this._cancelDraftCleanup(id);
+        const sourceId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._draftCleanupSources.delete(id);
+
+            if (!this._draftNoteIds.has(id))
+                return GLib.SOURCE_REMOVE;
+
+            const note = this._store.notes.find(candidate => candidate.id === id);
+            if (note && hasNoteContent(note.text)) {
+                this._draftNoteIds.delete(id);
+                return GLib.SOURCE_REMOVE;
+            }
+
+            this._draftNoteIds.delete(id);
+            if (this._store.discardEmptyNote(id)) {
+                if (actor.get_parent())
+                    actor.destroy();
+                this._saveNow();
+            }
+
+            return GLib.SOURCE_REMOVE;
+        });
+        this._draftCleanupSources.set(id, sourceId);
+    }
+
+    _finalizeDrafts() {
+        for (const id of [...this._draftNoteIds]) {
+            this._cancelDraftCleanup(id);
+            const note = this._store.notes.find(candidate => candidate.id === id);
+
+            if (!note || this._store.discardEmptyNote(id))
+                this._draftNoteIds.delete(id);
+            else if (hasNoteContent(note.text))
+                this._draftNoteIds.delete(id);
+        }
+    }
+
+    _cancelDraftCleanup(id) {
+        const sourceId = this._draftCleanupSources.get(id);
+        if (!sourceId)
+            return;
+
+        GLib.Source.remove(sourceId);
+        this._draftCleanupSources.delete(id);
+    }
+
+    _cancelPendingFocus() {
+        if (this._focusSourceId) {
+            GLib.Source.remove(this._focusSourceId);
+            this._focusSourceId = 0;
+        }
+
+        this._pendingFocusId = null;
     }
 
     _scheduleSave() {
@@ -312,6 +444,11 @@ class StickyNotesIndicator extends PanelMenu.Button {
     }
 
     _onDestroy() {
+        this._destroying = true;
+        this._cancelPendingFocus();
+        for (const id of [...this._draftCleanupSources.keys()])
+            this._cancelDraftCleanup(id);
+
         if (this._saveSourceId) {
             GLib.Source.remove(this._saveSourceId);
             this._saveSourceId = 0;

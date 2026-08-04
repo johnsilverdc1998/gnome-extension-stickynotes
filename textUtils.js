@@ -12,6 +12,10 @@ export function limitNoteText(value) {
     return Array.from(text).slice(0, MAX_NOTE_CHARACTERS).join('');
 }
 
+export function hasNoteContent(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
 function characterWidth(character) {
     if (character === '\t')
         return 4;

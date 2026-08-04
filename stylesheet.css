@@ -4,7 +4,8 @@
  */
 
 .sticky-note-entry {
-  height: 3.6em;
+  min-height: 1.8em;
+  max-height: 3.6em;
   width: 24em;
 }
 
